@@ -11,7 +11,7 @@
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <application
         android:usesCleartextTraffic="true"
-        android:label="advibe_auto_upload"
+        android:label="AdVibe Auto Upload"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity

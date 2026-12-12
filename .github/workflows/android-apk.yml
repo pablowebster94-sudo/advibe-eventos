@@ -2,7 +2,7 @@ name: Android APK
 
 on:
   push:
-    branches: [feature/auto-upload-dcim]
+    branches: [feature/auto-upload-dcim, feature/pase-del-nino]
     paths:
       - "apps/mobile/**"
       - ".github/workflows/android-apk.yml"

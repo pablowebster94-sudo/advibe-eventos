@@ -1,9 +1,12 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uuid/uuid.dart';
 import '../services/upload_service.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -16,7 +19,13 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   final serverController = TextEditingController();
   final tokenController = TextEditingController();
-  final eventIdController = TextEditingController();
+  final slugController = TextEditingController();
+  bool hideToken = true;
+  String? testResult;
+  bool testing = false;
+
+  static const _defaultServer = 'https://backend-production-09a24.up.railway.app';
+  static const _defaultSlug = 'pase-del-nino-viajero';
 
   static const _defaultPath = '/storage/emulated/0/DCIM/Imaging Edge Mobile';
 
@@ -48,10 +57,13 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _init() async {
     prefs = await SharedPreferences.getInstance();
-    // Evento actual: Baby Shower Amy -> /g/baby-shower-amy
-    serverController.text = prefs!.getString('cfg_server') ?? 'https://backend-production-09a24.up.railway.app';
-    tokenController.text = prefs!.getString('cfg_token') ?? 'E4AEdjxHMJqN';
-    eventIdController.text = prefs!.getString('cfg_event_id') ?? 'cmwq17wlm00000emofpyw2k92';
+    // El token NO viene en el codigo: se escribe en la app y queda guardado.
+    serverController.text = prefs!.getString('cfg_server') ?? _defaultServer;
+    tokenController.text = prefs!.getString('cfg_token') ?? '';
+    slugController.text = prefs!.getString('cfg_slug') ?? _defaultSlug;
+    if (prefs!.getString('cfg_client_id') == null) {
+      await prefs!.setString('cfg_client_id', const Uuid().v4());
+    }
     final running = await FlutterForegroundTask.isRunningService;
     setState(() {
       selectedPath = prefs!.getString('cfg_path') ?? _defaultPath;
@@ -83,7 +95,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _saveConfig() async {
     await prefs!.setString('cfg_server', serverController.text.trim());
     await prefs!.setString('cfg_token', tokenController.text.trim());
-    await prefs!.setString('cfg_event_id', eventIdController.text.trim());
+    await prefs!.setString('cfg_slug', slugController.text.trim());
     if (selectedPath != null) await prefs!.setString('cfg_path', selectedPath!);
     await prefs!.setBool('cfg_only_new', onlyNew);
   }
@@ -93,7 +105,46 @@ class _HomeScreenState extends State<HomeScreen> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
+  String get _base => serverController.text.trim().replaceAll(RegExp(r'/+$'), '');
+
+  /// Prueba: servidor vivo, evento existe, y el token es aceptado por /api/ingest
+  /// (sin foto: 422 missing_field = token valido; 401 = token invalido).
+  Future<void> _testConnection() async {
+    setState(() { testing = true; testResult = null; });
+    final out = StringBuffer();
+    try {
+      final h = await http.get(Uri.parse('$_base/api/health')).timeout(const Duration(seconds: 15));
+      out.writeln(h.statusCode == 200 ? 'OK Servidor responde' : 'FALLO Servidor: ${h.statusCode}');
+      final slug = slugController.text.trim();
+      final g = await http.get(Uri.parse('$_base/api/events/$slug/photos?limit=1')).timeout(const Duration(seconds: 15));
+      if (g.statusCode == 200) {
+        final name = (jsonDecode(g.body)['event']?['name'] ?? slug);
+        out.writeln('OK Evento encontrado: $name');
+      } else {
+        out.writeln('FALLO Evento "$slug" no existe (${g.statusCode})');
+      }
+      final token = tokenController.text.trim();
+      if (token.isEmpty) {
+        out.writeln('FALLO Falta el token');
+      } else {
+        final r = http.MultipartRequest('POST', Uri.parse('$_base/api/ingest'))
+          ..headers['Authorization'] = 'Bearer $token';
+        final res = await r.send().timeout(const Duration(seconds: 15));
+        out.writeln(res.statusCode == 401
+            ? 'FALLO Token invalido'
+            : (res.statusCode == 422 ? 'OK Token valido' : 'Token: respuesta ${res.statusCode}'));
+      }
+    } catch (e) {
+      out.writeln('FALLO Sin conexion: $e');
+    }
+    if (mounted) setState(() { testing = false; testResult = out.toString().trim(); });
+  }
+
   Future<void> _start() async {
+    if (tokenController.text.trim().isEmpty || slugController.text.trim().isEmpty) {
+      _snack('Escribe el token y el slug del evento');
+      return;
+    }
     // Sin "Acceso a todos los archivos" Android no deja leer DCIM/Imaging Edge Mobile.
     if (!await Permission.manageExternalStorage.isGranted) {
       _snack('Activa "Permitir acceso a todos los archivos" y vuelve a tocar Iniciar');
@@ -177,6 +228,7 @@ class _HomeScreenState extends State<HomeScreen> {
             const SizedBox(height: 12),
             TextField(
               controller: serverController,
+              enabled: !isRunning,
               decoration: InputDecoration(
                 labelText: 'Backend',
                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
@@ -185,19 +237,42 @@ class _HomeScreenState extends State<HomeScreen> {
             const SizedBox(height: 12),
             TextField(
               controller: tokenController,
+              enabled: !isRunning,
+              obscureText: hideToken,
+              autocorrect: false,
+              enableSuggestions: false,
               decoration: InputDecoration(
-                labelText: 'Event Token',
+                labelText: 'Token del evento',
                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                suffixIcon: IconButton(
+                  icon: Icon(hideToken ? Icons.visibility : Icons.visibility_off),
+                  onPressed: () => setState(() => hideToken = !hideToken),
+                ),
               ),
             ),
             const SizedBox(height: 12),
             TextField(
-              controller: eventIdController,
+              controller: slugController,
+              enabled: !isRunning,
+              autocorrect: false,
               decoration: InputDecoration(
-                labelText: 'Event ID',
+                labelText: 'Slug del evento',
+                helperText: 'Galeria: $_base/g/${slugController.text.trim()}',
                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
               ),
+              onChanged: (_) => setState(() {}),
             ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: testing ? null : _testConnection,
+              icon: const Icon(Icons.wifi_tethering),
+              label: Text(testing ? 'Probando...' : 'Probar conexion'),
+            ),
+            if (testResult != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(testResult!, style: const TextStyle(fontSize: 12)),
+              ),
             const SizedBox(height: 24),
 
             SizedBox(
@@ -294,7 +369,7 @@ class _HomeScreenState extends State<HomeScreen> {
     FlutterForegroundTask.removeTaskDataCallback(_onData);
     serverController.dispose();
     tokenController.dispose();
-    eventIdController.dispose();
+    slugController.dispose();
     super.dispose();
   }
 }
